@@ -283,6 +283,41 @@
             background: #145a14;
         }
 
+        /* Blue Glossy 3D Button (matches green .github-btn look, blue shade) */
+        .blue-glossy-btn {
+            display: inline-block;
+            padding: 8px 16px;
+            margin-top: 30px;
+            font-family: 'Inter', sans-serif;
+            font-weight: 800;
+            font-size: 0.85rem;
+            color: #ffffff;
+            text-decoration: none;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            border-radius: 4px;
+            border: 1px solid #034058;
+            background: linear-gradient(to bottom, #5ea8d2 0%, #087ea4 10%, #066a8c 45%, #055570 50%, #034058 100%);
+            box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.6), 0 4px 6px rgba(0, 0, 0, 0.3), 0 2px 0 #034058;
+            transition: all 0.15s ease;
+            position: relative;
+            overflow: hidden;
+            text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+            box-sizing: border-box;
+        }
+
+        .blue-glossy-btn:hover {
+            background: linear-gradient(to bottom, #7fb8e0 0%, #2a96c4 10%, #1a80a8 45%, #156c90 50%, #0a5070 100%);
+            transform: translateY(-1px);
+            box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.7), 0 6px 12px rgba(0, 0, 0, 0.4), 0 2px 0 #034058;
+        }
+
+        .blue-glossy-btn:active {
+            transform: translateY(2px);
+            box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.5), 0 0px 0 transparent;
+            background: #034058;
+        }
+
         .diagram-img { width: 100%; height: auto; border-radius: 12px; margin-top: 20px; border: 1px solid rgba(0,0,0,0.1); }
 
         .fidelity-section { margin-top: 40px; padding: 25px; background: rgba(8, 126, 164, 0.05); border-radius: 12px; border: 1px solid rgba(8, 126, 164, 0.2); }
@@ -772,7 +807,7 @@ The <b>core physics engine</b> is optimized for single-thread execution to ensur
                 <li><code>EXTRA_CFLAGS</code> is not a make dependency — changing defines (e.g. <code>-DHIL_TWO_OUTPUTS</code>) will not trigger a rebuild. Run <code>make clean</code> first, otherwise stale firmware can persist</li>
             </ul>
             <div style="margin-top: 25px;">
-                <a href="#hil-timing" style="display: inline-block; background: var(--ef-blue); color: #fff; padding: 8px 16px; border-radius: 4px; text-decoration: none; font-size: 0.85rem; font-weight: 600;">
+                <a href="#hil-timing" class="blue-glossy-btn">
                     ▶ Watch HIL Bench Demo Video →
                 </a>
             </div>
