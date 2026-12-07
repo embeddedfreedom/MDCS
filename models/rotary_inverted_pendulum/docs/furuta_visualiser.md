@@ -1255,6 +1255,29 @@ The visualisers are plant viewers, not controller scopes. They do not display:
 
 This is the same caveat as the simulator document: the clean plotted angle is the plant, and the controller may be seeing something much noisier. To see the controller's view, you would need to log the decoded counts and the raw finite-difference velocities separately.
 
+### 5.7 Two threading models, side by side
+
+The two programs solve the same problem — move bytes from a PTY to a display without blocking the display — with different concurrency primitives. The difference follows from the toolkit, not from style.
+
+| Property | Animation | Telemetry |
+|---|---|---|
+| Worker | `threading.Thread(target=serial_worker, daemon=True)` | `QThread` plus a `SerialWorker(QObject)` moved onto it |
+| Created at | `main()`, line 150 | `TelemetryDash.__init__`, lines 101–106 |
+| Loop | `while True` in `serial_worker` | `while self.running` in `SerialWorker.run` |
+| Handoff | two module globals, `theta_arm` and `theta_pend` | `Signal(np.ndarray)`, one emission per line |
+| Delivery | the render loop reads the globals once per frame | Qt queues the signal; `update_buffers` runs on the GUI thread |
+| Locking | none; each float store is atomic under the GIL, the pair is not | none; the array is not mutated after emission |
+| UI access | only the render loop touches the window; the worker never does | only the GUI thread touches widgets or arrays |
+| Reconnect | `pygame.time.wait(2000)`, then reopen | `time.sleep(1.0)`, then reopen |
+| Stop | daemon thread killed at process exit | no stop path; `running` stays true and the QThread is destroyed while running |
+| Typical failure | stale angles, or `PORT NOT OPEN` | queued samples accumulate if the GUI blocks; warning or crash on close |
+
+The animation can use a plain Python thread because it has no Qt event loop and no widgets with thread affinity. The render loop is the only code that touches the window, and the worker only writes two floats. The telemetry cannot do the same, because Qt widgets are not thread-safe: a worker that called `setData` or touched a checkbox from its own thread would corrupt the GUI. `Signal` plus a queued connection is Qt's supported way to move the data onto the GUI thread.
+
+Conversely, the telemetry could use `threading.Thread` for the serial read, but it would still need a thread-safe handoff to the GUI. The signal is that handoff. The animation could use `QThread`, but it would gain nothing: there is no Qt object to protect and no event loop to feed.
+
+Both workers are infinite loops and neither is joined. The difference is what happens at shutdown: the daemon dies with the process, while the QThread is destroyed while still running.
+
 ---
 
 ## 6. Cross-model comparison
@@ -1558,6 +1581,10 @@ If you need to modify the animation:
 If you need to modify the telemetry:
 
 - §4.5 (channels and memory), §4.6 (worker), §4.7 (time base), §4.9 (units), §4.11 (performance), §4.12 (export), §4.14 (threading).
+
+If you need to compare the two threading models:
+
+- §5.7 (worker, handoff, shutdown, and why the toolkits force different designs).
 
 If you need to port to another model:
 
