@@ -14,6 +14,8 @@
 
 > **What these programs are.** They are *observers*. Neither closes a control loop, influences the simulator, or decodes an encoder. They open one end of a socat pseudo-terminal, parse a line of six numbers produced by the C simulator at 1 kHz, and display it. The animation shows two of those numbers as a 3D mechanism at 60 fps. The telemetry app shows all six as a scrolling strip-chart at 50 Hz. Everything interesting — and everything fragile — is in the plumbing between those two facts.
 >
+> **New to pygame or Qt?** §3.2 and §4.2 explain the two toolkits from zero, including what a window, an event loop, a signal, and a plot actually are. §3.3 and §4.3 then trace each program from process start to shutdown: what is initialised, in what order, where the threads are spawned, and what drives the display.
+>
 > **Family note — the remaining visualisers follow the same logic.** The pendulum, flywheel, and furnace visualisers reuse the same config bootstrap, PTY reader, 600 s ring buffer, 10 s view, 50 Hz refresh, unit toggle, and CSV export. Only the channel count, labels, scene geometry, and number of plots change; the furnace is the one that splits its six channels into three separate plots. §6 maps the model-by-model differences.
 >
 > **Companion document.** `furuta_sim.md` covers the C simulator that produces this telemetry; it follows the same “one reference implementation, model-specific variations” pattern on the plant side.
@@ -203,7 +205,148 @@ The text resolution is $10^{-4}$ rad, about $0.0057^\circ$. That is finer than t
 | Lighting | None; colours are baked per object |
 | Persistence | None; no history or trail |
 
-### 3.2 Source map
+### 3.2 From zero: what pygame is actually doing
+
+This subsection assumes no prior contact with pygame, SDL, or OpenGL. If you have used them, skip to §3.3.
+
+**pygame is a thin Python wrapper around SDL.** SDL is a C library that talks to the operating system: it opens windows, delivers keyboard and mouse events, creates an OpenGL context, and provides a millisecond clock. pygame adds 2D drawing, fonts, and image loading on top. It is not a game engine. It has no scene graph, no physics, no object model, and no retained state. You call functions, they draw into the current buffer, and the next frame starts from a clean slate.
+
+**PyOpenGL is a separate wrapper around the GPU driver.** `from OpenGL.GL import *` provides the `gl*` functions; `OpenGL.GLU` provides the utility library used here for perspective, cylinders, and disks. `from pygame.locals import *` supplies the constants used by `set_mode` and the event loop: `OPENGL`, `DOUBLEBUF`, `RESIZABLE`, `QUIT`, `VIDEORESIZE`, `KEYDOWN`, and `K_t`. pygame owns the window and the context; OpenGL does the 3D drawing inside it.
+
+| Term | Meaning in this file |
+|---|---|
+| Display | The window's pixel buffer. With the `OPENGL` flag, OpenGL owns it; pygame's 2D blitter cannot touch it. |
+| Context | The GPU state machine bound to the window. `set_mode` creates it; every `gl*` call acts on it. |
+| Event | A queued record: key press, mouse motion, resize, quit. `pygame.event.get()` drains the queue. |
+| Frame | One iteration of the `while True` loop: drain events, draw, present. |
+| Double buffer | Drawing goes to a back buffer; `display.flip()` swaps it to the front. Requested by `DOUBLEBUF`. |
+| Projection | The matrix that maps camera space to the screen; set by `gluPerspective`. |
+| Model-view | The matrix that maps model coordinates to camera space; built by `glTranslatef` and `glRotatef`. |
+| Immediate mode | Drawing by issuing vertices between `glBegin` and `glEnd` every frame, with no vertex buffers or shaders. |
+| Quadric | A GLU helper object that emits cylinder and disk geometry. |
+
+**The smallest pygame program.** Every pygame application has the same skeleton:
+
+```python
+import pygame
+
+pygame.init()                        # start SDL subsystems
+pygame.display.set_mode((640, 480))  # create the window
+while True:
+    for event in pygame.event.get():
+        if event.type == pygame.QUIT:
+            pygame.quit()
+            raise SystemExit
+    # ... draw here ...
+    pygame.display.flip()            # present the frame
+```
+
+`furuta_animation.py` is this skeleton with four additions: the `OPENGL` flag, a clock, a serial thread, and the drawing calls. `pygame.init()` is at line 139, `set_mode` at 141, the event loop at 154, `flip` at 205, and the clock at 151 and 206.
+
+**There is no model to initialise.** This is the sentence that matters most if you come from a game engine or a CAD tool. The file never constructs an arm object, a pendulum object, a base object, or a scene. The dimensions are module-level constants (lines 39–44). The mechanism is rebuilt from scratch on every frame by `glRotatef`, `glTranslatef`, `gluCylinder`, and `gluDisk` calls inside `main()`. The only state that survives from one frame to the next is the pair of angles, the unit flag, the connection flag, and the local display, camera, and mouse variables.
+
+Consequences:
+
+- There is no model file and no scene description to inspect. The model *is* the draw code.
+- Changing a dimension means editing a constant and restarting the program; there is no reload.
+- Nothing is cached or culled. The scene is roughly 500 triangles plus 62 grid lines, so this does not matter.
+- The “scene graph” is the OpenGL matrix stack. `glPushMatrix` saves the current transform, `glPopMatrix` restores it, and nested `glTranslatef`/`glRotatef` calls compose onto it. §3.6 traces the chain.
+
+**How the matrix stack works.** OpenGL has one current matrix per mode. `glTranslatef` and `glRotatef` multiply the current matrix by a new transform; they do not set it. When a vertex is issued, it is transformed by the current matrix. The practical rule is that the *last* transform specified is the *first* one applied to the vertex. The code uses this to spin the pendulum about its pivot and then move the pivot to the arm tip: `glTranslatef` is specified first, so the vertex is rotated first and translated last.
+
+**The loop is the program.** After setup, `main()` enters `while True` and stays there. There is no callback, no idle handler, and no application object. The serial thread is the only code that runs outside the loop, and it communicates by assigning two module globals.
+
+**What the clock does.** `clock.tick(60)` at the bottom of the loop sleeps until $1/60$ s has elapsed since the previous call. It is a ceiling, not a schedule: if a frame takes longer than 16.7 ms, `tick` returns immediately and the loop runs as fast as it can. Without it, the loop would spin at hundreds or thousands of frames per second, waste CPU, and compete with the serial thread for the GIL.
+
+**What `flip` does.** With `DOUBLEBUF`, all drawing goes to the back buffer and `flip()` presents it atomically. Remove the call and the window shows an old or partially drawn frame.
+
+### 3.3 The program from start to finish
+
+This is the linear trace: what runs, in what order, and what exists after each step. Read it once before the detailed subsections; each step points to the subsection that expands it.
+
+**Short answer.** There is no model object to initialise: the geometry is a set of module constants and the scene is redrawn every frame. The only thread is spawned at line 150. The program then runs a single `while True` loop that drains events, draws, and waits for the next frame.
+
+**Initialisation order.**
+
+| # | What runs | Creates or changes | State after it |
+|---|---|---|---|
+| 1 | Imports (19–37) | pygame/OpenGL bindings, `threading`, `serial`; `sys.path` entry | No window, no thread |
+| 2 | Module constants and globals (39–49) | Geometry numbers; `theta_arm = 0`, `theta_pend = 0`, `use_degrees = False`, `serial_connected = False` | A valid “hanging at zero” pose exists as numbers |
+| 3 | `main()` entry (137–148) | Local `display`, camera, and mouse state | Nothing drawn yet |
+| 4 | `pygame.init()` (139) | SDL video, font, and event subsystems | A window can be created |
+| 5 | `set_mode(..., OPENGL)` (141) | Window and GL context | `gl*` calls are legal from here on |
+| 6 | `glClearColor`, `glEnable` (143–144) | Global GL state | Background and depth test set for every frame |
+| 7 | `Thread(...).start()` (150) | The serial thread | PTY reader running; may be retrying |
+| 8 | `Clock()` (151) | Frame pacer | — |
+| 9 | `while True` (153) | The frame loop | Program runs until QUIT |
+
+**Step 1 — imports and config (19–37).** Python imports pygame, the OpenGL bindings, `math`, `threading`, and `serial`. The walk-up loop then searches the script's directory and up to seven parents for `framework/common`, inserts it at the front of `sys.path`, and imports `MDCS_PTY_SIM_3D`. Importing pygame does not open a window. If the walk-up fails, the `from mdcs_config import ...` line raises before any GUI exists, so the failure appears as a terminal traceback, not a dialog.
+
+**Step 2 — module state (39–49).** Ten geometry constants and four globals. The angles start at zero, which the renderer interprets as the pendulum hanging down and the arm at its reference position. The first frame therefore shows a valid pose even if no data has arrived. `use_degrees` and `serial_connected` are plain module globals; the HUD reads them directly.
+
+**Step 3 — `main()` begins (137–148).** `main` declares `global use_degrees`, then creates a local `display` list, the camera angles `view_rot_x`, `view_rot_y`, `zoom`, and the mouse latch `mouse_down`/`last_mouse_pos`. These are locals of `main`; the serial thread cannot see them, and the event handlers mutate them directly because they run in the same function's scope.
+
+**Step 4 — SDL and the window (139–142).** `pygame.init()` initialises the SDL subsystems. `pygame.display.set_mode(display, DOUBLEBUF | OPENGL | RESIZABLE)` creates a 1200 × 800 resizable window with a double-buffered OpenGL context and makes that context current. The returned surface is discarded; the code keeps its own `display` list because the resize handler mutates it. `set_caption` sets the title bar text. From this point until `pygame.quit()`, `gl*` calls are valid.
+
+**Step 5 — global GL state (143–144).** `glClearColor` sets the light grey background used by every `glClear`. `glEnable(GL_DEPTH_TEST)` turns on the depth buffer so nearer surfaces hide farther ones. These are the only GL settings made outside the frame loop; everything else is set per frame.
+
+**Step 6 — the thread spawn (150).** This is the only `threading.Thread` in the file. `daemon=True` means the thread will not keep the process alive at exit. The target is `serial_worker`; it begins executing immediately, potentially before the first frame is drawn. It opens the PTY, loops forever reading lines, and writes `theta_arm`, `theta_pend`, and `serial_connected`. It never touches the window, the GL context, or the camera. On failure it sets the flag false and sleeps 2 s using `pygame.time.wait`, then retries. §3.8 covers the loop in detail.
+
+**Step 7 — the clock (151).** `pygame.time.Clock()` creates the frame pacer. It has no thread and no callback; it is just an object that remembers the last `tick` call.
+
+**Step 8 — the frame loop (153–206).** Each iteration runs the same ten operations:
+
+1. Drain the event queue (154–168). `QUIT` calls `pygame.quit()` and returns from `main`. `VIDEORESIZE` updates `display` and calls `glViewport`. `KEYDOWN` with `K_t` flips `use_degrees`. Mouse down/up/motion update `mouse_down`, the camera angles, and `zoom`.
+2. Clear colour and depth (170).
+3. Set the projection: `gluPerspective(45, aspect, 0.1, 100)` (171–172).
+4. Set the model-view: translate by `(0, -3, zoom)`, rotate by `view_rot_x` about $x$, then `view_rot_y` about $y$ (173–174).
+5. Draw the floor grid (176–181).
+6. Draw the base (183).
+7. Draw the assembly (185–200): push, rotate by the arm angle, draw shaft and riser, draw the arm, place and rotate the pendulum, pop.
+8. Draw the HUD (202–203): switch to a pixel-space orthographic projection, draw the bar and two text surfaces, restore the matrices and state.
+9. `pygame.display.flip()` (205).
+10. `clock.tick(60)` (206).
+
+**Step 9 — exit.** `QUIT` is the only exit. `pygame.quit()` shuts down the SDL subsystems, `main` returns, the module ends, and the interpreter tears down. The daemon thread is killed wherever it happens to be, with no `join`, no port close, and no final frame. If the thread is inside `pygame.time.wait(2000)`, that call may raise during teardown; at process exit it is harmless.
+
+**The two threads.**
+
+```text
+main thread                              serial thread
+-----------                              -------------
+pygame.init()
+set_mode()  -> window + GL context
+Thread.start()  ---------------------->  serial_worker()
+                                            serial.Serial(...)
+clock = Clock()                             while True:
+while True:                                   readline / parse
+    event pump                                theta_arm = ...
+    draw (reads theta_arm, theta_pend) <----  theta_pend = ...
+    flip
+    tick(60)
+```
+
+The arrow back is not a queue or a pipe. It is two ordinary global variable reads. There is no lock, no handshake, and no timestamp; the renderer simply uses whatever values are current when it reaches the draw calls.
+
+**Where each object lives.**
+
+| Object | Created at | Lifetime | Visible to the serial thread? |
+|---|---|---|---|
+| Window and GL context | `set_mode`, line 141 | until `pygame.quit()` | No |
+| `theta_arm`, `theta_pend` | module import, line 47 | process exit | Yes — the only data channel |
+| `use_degrees`, `serial_connected` | module import, lines 48–49 | process exit | `serial_connected` is written by it |
+| Serial thread | line 150 | process exit (daemon) | — |
+| Camera state | `main`, line 146 | `main` returns | No |
+| `Clock` | line 151 | `main` returns | No |
+
+**Startup-order consequences.**
+
+- If `set_mode` fails (no display, no GL driver), the traceback appears before the serial thread exists.
+- If the PTY is missing, the window still opens and renders the zero pose. The HUD shows `PORT NOT OPEN`; the thread retries every 2 s.
+- If socat starts after the app, the first successful open flips the HUD to `CONNECTED` within 2 s, and the angles jump from zero to the current plant state.
+- Data can arrive before the first frame. The first frame then shows a real sample rather than the zero pose; there is no ordering guarantee between the thread and the loop.
+
+### 3.4 Source map
 
 | Lines | Role |
 |---|---|
@@ -220,7 +363,7 @@ The text resolution is $10^{-4}$ rad, about $0.0057^\circ$. That is finer than t
 
 The docstring is a copy-paste from the simulator/controller side. This file neither compensates nor simulates; it only renders. That is the first “vibe-coded” tell, and it is harmless.
 
-### 3.3 Geometry constants are not plant parameters
+### 3.5 Geometry constants are not plant parameters
 
 | Constant | Value | Visible role |
 |---|---:|---|
@@ -247,7 +390,7 @@ Compare with the plant parameters in `furuta_sim.c`: $L_1 = 0.2$ m, $L_2 = 0.4$ 
 
 The visual is a schematic, not a scale model. In particular, the arm is drawn as a 4-unit bar **centred on the tower**, with the pendulum at its $+z$ end, 2 units from the axis. The plant's `L2` is the pivot-to-pendulum distance, so the visual's half-length (2.0) corresponds to `L2` (0.4), not the full bar. Do not read physical dimensions from the picture.
 
-### 3.4 Scene graph and transform chain
+### 3.6 Scene graph and transform chain
 
 World frame: $+x$ right, $+y$ up, $+z$ toward the default camera. The base sits on the $y = 0$ plane.
 
@@ -263,7 +406,7 @@ The shaft and riser use a local frame rotated $-90^\circ$ about $x$, which maps 
 
 At rest the pendulum tip is at $y \approx 0.7$, just above the base top at $0.6$. At $\theta_2 = \pi$ the tip is at $y \approx 5.3$. The base footprint is $x,z \in [-1, 1]$; the pendulum hangs at $z = 2$, outside the base, so there is no visual collision when the arm rotates.
 
-### 3.5 The arm and pendulum rotations
+### 3.7 The arm and pendulum rotations
 
 The whole assembly is rotated first:
 
@@ -279,9 +422,9 @@ glRotatef(math.degrees(theta_pend), 0, 0, 1)
 
 with no negation, about the local arm axis pointing outward. A positive rotation about local $+z$ moves the hanging tip toward local $+x$, which is counter-clockwise when viewed from outside along $+z$.
 
-So the two channels are not sign-treated identically: the arm is negated, the pendulum is not. If the plant convention is “counter-clockwise positive” for both, the rendered arm is mirrored while the pendulum is not. This may be an empirical correction for the camera or the motor polarity, or it may be an unnoticed inconsistency. It is worth a deliberate visual check with a known positive arm motion. See §3.10.
+So the two channels are not sign-treated identically: the arm is negated, the pendulum is not. If the plant convention is “counter-clockwise positive” for both, the rendered arm is mirrored while the pendulum is not. This may be an empirical correction for the camera or the motor polarity, or it may be an unnoticed inconsistency. It is worth a deliberate visual check with a known positive arm motion. See §3.12.
 
-### 3.6 The serial thread
+### 3.8 The serial thread
 
 ```python
 def serial_worker():
@@ -331,9 +474,9 @@ What it does, in order:
 
 - A partial line that arrives without `>` is discarded.
 - A line containing `nan` or `inf` parses successfully as a float. The model then receives a NaN transform and can disappear or produce undefined OpenGL behaviour. There is no finite-value check.
-- If the stream merges two lines because a newline was lost, `readline` stops at the first newline, so the animation usually sees only the first line. The telemetry's buffer-based parser is more exposed to this; see §4.4.
+- If the stream merges two lines because a newline was lost, `readline` stops at the first newline, so the animation usually sees only the first line. The telemetry's buffer-based parser is more exposed to this; see §4.6.
 
-### 3.7 The HUD
+### 3.9 The HUD
 
 `draw_ui_overlay()` switches to a pixel-space orthographic projection, disables depth testing, enables alpha blending, and draws a 100 px translucent black bar at the top. It then renders two strings with pygame's font engine and blits them with `glDrawPixels`.
 
@@ -356,7 +499,7 @@ Details:
 - The angles are the normalised plant angles, so the HUD wraps at $\pm 180^\circ$. A multi-turn arm rotation is not shown; the display jumps from $+180^\circ$ to $-180^\circ$.
 - `T` toggles the unit flag. The same key in the simulator terminal means “disable the compensator”. The two meanings are separated only by window focus. If the terminal is focused and you press `T` to change units, you will switch the controller off instead.
 
-### 3.8 Camera and interaction
+### 3.10 Camera and interaction
 
 The projection is a 45° perspective with near 0.1 and far 100. The model-view transform is:
 
@@ -388,7 +531,7 @@ Quirks:
 - The resize handler sets `display[0], display[1] = event.w, event.h` and calls `glViewport`. The perspective aspect is recomputed each frame. A zero-height resize would divide by zero in `gluPerspective`; SDL normally does not report zero, but minimising is an edge case.
 - There is no pan and no view-reset shortcut.
 
-### 3.9 The render loop
+### 3.11 The render loop
 
 Each frame:
 
@@ -406,7 +549,7 @@ The loop is a **sample-and-hold** display. The serial thread may update the angl
 
 The frame cap is a ceiling, not a guarantee. A slow GPU, a software rasteriser, or a loaded desktop can drop below 60 fps; `clock.tick(60)` then returns immediately and the loop runs as fast as it can. The serial thread is independent, so the data stays current even when rendering stutters; the picture simply updates less often.
 
-### 3.10 Sign audit
+### 3.12 Sign audit
 
 This is the one part of the animation that cannot be verified from the source alone, because it depends on the physical sign convention of the plant. The facts are:
 
@@ -425,7 +568,7 @@ Possible explanations:
 
 The safe check: command a small positive arm motion with the pendulum hanging down, and compare the rendered swing direction with the physical/plant convention. If they disagree, flip one sign and re-check both. Do not “fix” only the arm without checking the pendulum; the pair must be consistent.
 
-### 3.11 Drawing details and resource quirks
+### 3.13 Drawing details and resource quirks
 
 `draw_cyl()` creates a new GLU quadric on every call:
 
@@ -448,7 +591,7 @@ Other drawing facts:
 - The scene is roughly 500 triangles plus 62 grid lines. Geometry is not the bottleneck; per-frame object creation and `glDrawPixels` are more expensive than the mesh.
 - `pygame.image.tostring` is deprecated in pygame 2.2+ in favour of `tobytes`; the call still works, but it is on the deprecation path.
 
-### 3.12 Failure modes
+### 3.14 Failure modes
 
 | Symptom | Likely cause | What is actually happening |
 |---|---|---|
@@ -481,7 +624,187 @@ Other drawing facts:
 | Export | Full buffered CSV, 6 decimals, rebased to zero |
 | Shutdown | No clean stop for the worker thread |
 
-### 4.2 Source map
+### 4.2 From zero: Qt, signals, and pyqtgraph
+
+This subsection assumes no prior contact with Qt or pyqtgraph.
+
+**Qt is an application framework, not a plotting library.** PySide6 is the official Python binding for Qt 6. A Qt program has exactly one `QApplication`. It represents the GUI thread, owns the event loop, and dispatches every event. Widgets are objects that paint themselves and receive events; they are arranged in a parent-child tree and sized by layouts. Nothing is visible until `show()`; nothing is dispatched until `app.exec()`.
+
+**pyqtgraph is a widget library for live plots.** It is built on Qt's graphics scene, not on matplotlib. A `GraphicsLayoutWidget` is a Qt widget. `addPlot()` returns a `PlotItem`. `plot()` adds a `PlotDataItem`, which is one curve. `setData(x, y)` replaces that curve's points. The design goal is repeated updates at tens of hertz, which is why this app uses it instead of matplotlib.
+
+| Term | Meaning in this file |
+|---|---|
+| `QApplication` | Owns the GUI thread and the event loop. One per process. |
+| Widget | A rectangular object with paint and event handlers: window, label, button, checkbox, plot. |
+| Layout | An invisible object that positions child widgets: `QVBoxLayout` (vertical), `QHBoxLayout` (horizontal). |
+| Event loop | `app.exec()`: fetch events and dispatch them. Blocks until the application quits. |
+| Signal | A typed notification declared on a class, e.g. `data_signal = Signal(np.ndarray)`. |
+| Slot | A callable connected to a signal. |
+| Emit | Send the signal. A direct connection calls the slot immediately; a queued connection posts an event. |
+| Thread affinity | The thread a `QObject` belongs to. It decides where the object's slots run. |
+| `QThread` | A thread handle, not a thread body. A worker object is moved onto it. |
+| `QTimer` | A timer that emits `timeout` on its owner's event loop. |
+| `SignalProxy` | A pyqtgraph helper that rate-limits a Qt signal. |
+
+**The event loop is the program.** After construction, `app.exec()` runs and never returns until the last window closes. Everything afterwards is a reaction to an event: a click, a key, a timer expiry, a queued signal, a repaint request. The GUI code has no loop of its own; Qt owns the loop.
+
+**Signals are how the serial thread talks to the GUI.** `SerialWorker` declares `data_signal = QtCore.Signal(np.ndarray)`. The worker emits an array from its own thread; the window's `update_buffers` slot is connected. Because the worker object lives in the worker thread and the window lives in the GUI thread, Qt uses a queued connection: `emit` packages the argument into an event and posts it to the GUI thread's queue. The slot runs later, on the GUI thread, between other events. No lock is needed because the worker does not mutate the array after emitting it.
+
+The connection is made in the constructor, before `app.exec()` starts. Any emission during that window is queued and delivered once the loop runs. In practice the constructor takes milliseconds while opening the PTY takes longer, so little is queued.
+
+**`QThread` is not what it looks like.** In many languages you subclass `Thread` and override `run()`. In Qt you normally create a plain `QThread`, create a worker `QObject`, call `worker.moveToThread(thread)`, connect `thread.started` to `worker.run`, and call `thread.start()`. The thread starts, emits `started`, and `run` is invoked in that thread. If `run` returned, the thread would then enter its own event loop. Here `run` contains an infinite `while`, so it never returns and the event loop never gets control. That is why `quit()` would not stop it; see §4.14.
+
+**`QTimer` drives the redraw.** `self.timer.start(20)` asks Qt to emit `timeout` every 20 ms on the GUI thread. It is not a real-time timer: under load it fires late, and missed intervals collapse into one. The 50 Hz refresh is a target, not a guarantee.
+
+**Widgets are single-threaded.** Every widget access and every array write happens on the GUI thread. The worker only reads the serial port and emits. That is the central design rule of the file.
+
+**The smallest Qt program.** Every Qt application has the same skeleton:
+
+```python
+import sys
+from PySide6 import QtWidgets
+
+app = QtWidgets.QApplication(sys.argv)
+win = QtWidgets.QMainWindow()
+win.show()
+sys.exit(app.exec())
+```
+
+`furuta_telemetry.py` follows it exactly: `app` at line 293, `TelemetryDash` (a `QMainWindow` subclass) at 294, `show` at 295, `exec` at 296.
+
+**pyqtgraph in four calls.**
+
+```python
+widget = pg.GraphicsLayoutWidget()   # the Qt widget
+plot = widget.addPlot()              # one PlotItem
+curve = plot.plot(pen=...)           # one PlotDataItem
+curve.setData(x, y)                  # replace its points
+```
+
+`init_ui` wraps these and adds a legend, a grid, axis labels, two `InfiniteLine` crosshair items, a `TextItem` tooltip, and a `SignalProxy` that throttles mouse-move handling to 60 Hz.
+
+### 4.3 The program from start to finish
+
+This is the linear trace for the telemetry app. It is longer than the animation's because the window is built from many widgets and because two independent event sources feed it.
+
+**Short answer.** The graph is built in `init_ui()` (lines 112–172): one `PlotItem` and six curves. The worker thread is spawned at line 106; the 20 ms refresh timer starts at line 110. After `app.exec()` (line 296), everything is event-driven: queued samples, timer ticks, and user input all arrive on the GUI thread.
+
+**Initialisation order.**
+
+| # | What runs | Creates or changes | State after it |
+|---|---|---|---|
+| 1 | Imports (19–36) | NumPy, PySide6, pyqtgraph, `serial`, `sys.path` entry | No app, no window |
+| 2 | Module constants (38–43) | `CHANNELS = 6`, `FS = 1000`, `HISTORY_SEC = 600`, `VIEW_SEC = 10`, `MAX_SAMPLES = 600000` | Buffer size fixed |
+| 3 | `QApplication(sys.argv)` (293) | GUI thread and event loop object | Widgets can be created |
+| 4 | `TelemetryDash(...)` (294) | Window object; runs the constructor | Nothing shown or dispatched yet |
+| 5 | `np.zeros` ×2 (82–83) | 4.8 MB + 28.8 MB of buffers | Ring exists, filled with zeros |
+| 6 | `init_ui()` (99) | Central widget, plot, six curves, controls | Dashboard tree complete |
+| 7 | Worker and `QThread` (101–106) | Worker object, thread, connections | PTY reader starts |
+| 8 | `QTimer.start(20)` (108–110) | Timer | Fires only once the loop runs |
+| 9 | `win.show()` (295) | Native window mapped | First paint requested |
+| 10 | `app.exec()` (296) | Event loop | Runs until the window closes |
+
+**Step 1 — imports and constants (19–43).** Nothing is allocated yet. `MAX_SAMPLES` is computed once as an integer; the arrays that use it are created later, in the constructor.
+
+**Step 2 — `QApplication` (293).** It must exist before any widget. Creating it records the current thread as the GUI thread; every widget created afterwards belongs to that thread.
+
+**Step 3 — the constructor (77–110).** `TelemetryDash.__init__` runs synchronously on the GUI thread before the window is shown. In order:
+
+1. `super().__init__()` sets up the `QMainWindow`.
+2. `setWindowTitle` and `resize(1200, 750)`.
+3. `np.zeros(MAX_SAMPLES)` and `np.zeros((CHANNELS, MAX_SAMPLES))` allocate the ring buffer. This is 33.6 MB and typically takes a few milliseconds.
+4. Counters and flags: `ptr`, `tick`, `last_t`, rate counters, `auto_scroll`, `use_degrees`.
+5. Labels and colours.
+6. `init_ui()` builds the visible dashboard.
+7. The worker thread is created and started.
+8. The refresh timer is created and started.
+
+The order matters. The arrays exist before the worker can emit into them. `init_ui` exists before any slot that touches the plot can run. The timer starts last so that the first refresh cannot fire before the plot exists.
+
+**Step 4 — `init_ui` (112–172).** This is where the graph is initialised. In order:
+
+1. A central `QWidget` and a `QVBoxLayout` are created and installed on the window.
+2. A `QLabel` for the rate and buffer statistics is added, right-aligned.
+3. `pg.GraphicsLayoutWidget()` is created and added to the layout.
+4. `addPlot()` creates the single `PlotItem`; grid, legend, and bottom axis label are configured.
+5. X auto-range is disabled and the initial range is set to $[-10, 0]$ s.
+6. Two `InfiniteLine` objects and a `TextItem` form the crosshair; all three are added to the plot.
+7. Six curves are created in a list comprehension, one per channel, each with its colour and label.
+8. The control row is built: six checkboxes, the unit button, the LIVE button, Export CSV, and Clear Buffer.
+9. A `SignalProxy` on `scene().sigMouseMoved` is created with a 60 Hz rate limit.
+
+When `init_ui` returns, the widget tree is complete and the plot holds six empty curves. Nothing has been drawn yet.
+
+**Step 5 — the worker thread (101–106).** Six statements, in order:
+
+1. `self.worker_thread = QtCore.QThread()` creates the thread handle.
+2. `self.worker = SerialWorker(port)` creates the worker object. Its `__init__` stores the path and sets `running = True`; it does not open the port.
+3. `self.worker.moveToThread(self.worker_thread)` changes the worker's thread affinity from GUI to worker.
+4. `self.worker.data_signal.connect(self.update_buffers)` creates the queued connection.
+5. `self.worker_thread.started.connect(self.worker.run)` arranges for `run` to be called when the thread starts.
+6. `self.worker_thread.start()` starts the OS thread. `run` opens the PTY and enters its read loop.
+
+The serial port is opened inside `run`, not in the constructor and not on the GUI thread. That is why a missing PTY does not prevent the window from appearing; the worker simply retries every second.
+
+**Step 6 — the timer (108–110).** `QtCore.QTimer()` is owned by the window, so it lives on the GUI thread. `timeout` is connected to `refresh_plot` and `start(20)` arms it. The first timeout is delivered only after `app.exec()` begins.
+
+**Step 7 — show and exec (295–296).** `show()` maps the window and schedules a paint event. `exec()` enters the event loop. From this point the constructor is over and every action is a reaction to an event.
+
+**The three event streams.** Once `exec()` is running, the program is driven by three independent sources:
+
+| Source | Nominal rate | Delivered as | Handler | Runs on |
+|---|---:|---|---|---|
+| Serial data | 1 kHz | queued signal | `update_buffers` | GUI thread |
+| Refresh timer | 50 Hz | timer event | `refresh_plot` | GUI thread |
+| User input | as needed | widget events / proxy | button and checkbox slots, `mouse_moved` | GUI thread |
+
+The worker thread runs no Qt event loop and touches no widgets. It only reads bytes and emits.
+
+**What happens on the first sample.** The worker parses a line, builds a six-element float64 array, and emits. Qt posts an event. The GUI thread eventually calls `update_buffers`, which writes at `ptr = 0` with `t = 0`, then advances `ptr` and `tick`. If `refresh_plot` ran before that, it returned immediately at `tick == 0`. Within 20 ms the first point appears at $x = 0$; the view is $[-10, 0]$, so the point sits at the right edge and the trace grows leftwards as time advances.
+
+**Shutdown.** Closing the window ends `app.exec()`. `sys.exit` raises `SystemExit`, the interpreter tears down, and the `TelemetryDash` object is destroyed. Its `QThread` child is destroyed while the worker is still running. Depending on the Qt build, that produces a “QThread: Destroyed while thread is still running” warning or an abort. There is no `closeEvent`, no stop flag, and no `wait()`. §4.14 analyses the consequences.
+
+**The two threads.**
+
+```text
+GUI thread                                worker thread
+----------                                -------------
+QApplication
+TelemetryDash.__init__
+  np.zeros x2
+  init_ui()  -> plot + 6 curves
+  QThread.start()  -------------------->  run()
+                                            serial.Serial(...)
+  QTimer.start(20)                          while running:
+app.exec()                                    read / parse
+  <---- data_signal (queued) ----------------- emit(array)
+  update_buffers()
+  timeout every 20 ms
+  refresh_plot() -> setData()
+```
+
+**Where each object lives.**
+
+| Object | Created at | Thread affinity | Lifetime |
+|---|---|---|---|
+| `QApplication` | `__main__`, line 293 | GUI | process |
+| `TelemetryDash` | `__main__`, line 294 | GUI | until close |
+| `time_data`, `y_data` | `__init__`, lines 82–83 | GUI | window |
+| `PlotItem`, six curves | `init_ui`, lines 121–139 | GUI | window |
+| `SerialWorker` | `__init__`, line 102 | moved to worker thread | process (never stopped) |
+| `QThread` | `__init__`, line 101 | handle on GUI | window, but still running at teardown |
+| `QTimer` | `__init__`, line 108 | GUI | window |
+| `serial.Serial` | `run`, line 56 | worker | until exception or process exit |
+
+**Startup-order consequences.**
+
+- Creating a widget before `QApplication` is a hard error; the file creates the app first.
+- If `np.zeros` fails (out of memory), the constructor raises before any window is shown.
+- If the PTY is missing, the window still opens and the plot stays empty; the worker retries every second.
+- If data arrives before `exec()`, it is queued, not lost. The queue is effectively unbounded (limited only by memory), so a long constructor would delay but not drop samples.
+- The first `refresh_plot` may fire before the first sample and returns at `tick == 0`; the plot stays blank until data arrives.
+
+### 4.4 Source map
 
 | Lines | Role |
 |---|---|
@@ -501,7 +824,7 @@ Other drawing facts:
 | 257–290 | `save_data` — CSV export |
 | 292–296 | `main` |
 
-### 4.3 Configuration and memory budget
+### 4.5 Configuration and memory budget
 
 ```python
 CHANNELS = 6
@@ -517,7 +840,7 @@ MAX_SAMPLES = FS * HISTORY_SEC
 | `y_data` | 6 × 600,000 float64 | 28.8 MB |
 | Total persistent buffers | — | 33.6 MB |
 
-That is a modest allocation for a desktop, but it drives the performance behaviour in §4.9: once the ring is full, every refresh copies all 33.6 MB unless the code is careful. It is not careful.
+That is a modest allocation for a desktop, but it drives the performance behaviour in §4.11: once the ring is full, every refresh copies all 33.6 MB unless the code is careful. It is not careful.
 
 | Channel | Label | Colour | Unit | Converted to degrees? |
 |---:|---|---|---|---|
@@ -537,7 +860,7 @@ The names are inherited from an earlier version and are easy to misread:
 
 None of the labels carries a unit. The y-axis label says only “Time” on the x-axis; there is no y-axis label at all. The legend gives names, not units. This becomes important when exporting.
 
-### 4.4 The serial worker
+### 4.6 The serial worker
 
 ```python
 class SerialWorker(QtCore.QObject):
@@ -591,7 +914,7 @@ Properties and quirks:
 - **The 0.1 ms sleep is a poll interval, not a sample interval.** It bounds latency and CPU; it does not pace the data.
 - **The signal carries a NumPy array by reference.** The worker does not mutate the array after emitting it, so the GUI receives a stable object. The array is small (6 float64), so the allocation cost is trivial.
 
-### 4.5 The ring buffer and the synthetic time axis
+### 4.7 The ring buffer and the synthetic time axis
 
 `update_buffers` is the Qt slot that receives each array:
 
@@ -632,15 +955,15 @@ where $N = 600000$ and $p$ is `ptr`. `tick` is unbounded (a Python int), so the 
 - If `tick < N`, the valid samples are `[0, ptr)`.
 - If `tick >= N`, the valid samples are `[ptr, N)` followed by `[0, ptr)`, oldest first.
 
-`refresh_plot` and `save_data` both use that rule. The concatenation is correct but expensive; see §4.9.
+`refresh_plot` and `save_data` both use that rule. The concatenation is correct but expensive; see §4.11.
 
 `last_t` is the synthetic time of the most recent sample. In live mode the view is `[last_t - 10, last_t]`. On the first sample, `last_t = 0`, so the view is $[-10, 0]$ and the first point sits at the right edge.
 
 **A concrete example.** Suppose the true stream is 950 Hz for 60 s. The worker receives 57,000 samples. The plot's x-axis spans 57 s, not 60 s. A 2 Hz oscillation in the data appears at $2 \times 1000/950 = 2.105$ Hz if you analyse the CSV with $F_s = 1000$. The error is 5%. This is small for a qualitative view and significant for identification.
 
-### 4.6 The UI
+### 4.8 The UI
 
-`init_ui()` builds a single `GraphicsLayoutWidget` with one `PlotItem`, a legend, a grid, and a bottom axis labelled “Time” in seconds. Six `PlotDataItem` curves are created with the colours in §4.3.
+`init_ui()` builds a single `GraphicsLayoutWidget` with one `PlotItem`, a legend, a grid, and a bottom axis labelled “Time” in seconds. Six `PlotDataItem` curves are created with the colours in §4.5.
 
 The crosshair is two `InfiniteLine` objects and a `TextItem` tooltip. A `SignalProxy` limits mouse-move handling to 60 Hz. On a move inside the plot, the code maps the scene position to view coordinates and sets both lines and the tooltip to $(x, y)$.
 
@@ -660,7 +983,7 @@ The default hides the two velocities and the voltage. That keeps the first view 
 
 Checkbox changes take effect at the next 20 ms refresh, not immediately. That is imperceptible.
 
-### 4.7 Units: converted at arrival, not at display
+### 4.9 Units: converted at arrival, not at display
 
 This is the most important UI bug in the file.
 
@@ -684,7 +1007,7 @@ The animation does the opposite: it stores raw radians globally and converts at 
 
 Channels 4 and 5 (torque and voltage) are never converted, correctly. But the labels do not say so, and `Cmd_V` is already a voltage, so “degrees” has no meaning for it.
 
-### 4.8 LIVE, PAUSED, and what “pause” really means
+### 4.10 LIVE, PAUSED, and what “pause” really means
 
 `toggle_live_mode(checked)` sets `auto_scroll`, changes the button text and colour, and enables or disables x-axis mouse interaction:
 
@@ -701,7 +1024,7 @@ Three consequences:
 
 The x-axis mouse interaction is also asymmetric: when paused, dragging pans; when live, x panning is disabled but y zoom remains. There is no keyboard shortcut and no “jump to now” button other than toggling LIVE.
 
-### 4.9 The refresh path and its performance cliffs
+### 4.11 The refresh path and its performance cliffs
 
 `refresh_plot` runs every 20 ms. In the common case (buffer not yet full, 10 s view) it is cheap. In the long-run case it is not.
 
@@ -738,7 +1061,7 @@ At 50 Hz that is about **1.8 GB/s** of copying and allocation, plus the mask sca
 
 **Why it is easy to miss.** The app is perfectly smooth for the first few minutes. The cliff appears only after the 600 s buffer fills, and it grows with the number of checked curves and the zoom level. A short demo never sees it.
 
-### 4.10 CSV export
+### 4.12 CSV export
 
 `save_data()` has three preconditions:
 
@@ -785,7 +1108,7 @@ If you need a specific interval, the practical options are to clear the buffer f
 
 **A subtlety about pausing.** Because acquisition continues while paused, “pause, wait, export” exports data from after the pause as well. If you want the buffer to stop at the pause instant, you would need to stop the worker or clear the buffer after the event; neither is a UI action.
 
-### 4.11 Clear Buffer
+### 4.13 Clear Buffer
 
 `clear_buffer()` does the following:
 
@@ -813,7 +1136,7 @@ Two visible consequences:
 
 The fix is one line in `clear_buffer` — clear each curve — or move the `tick == 0` check after the curve clear. The current behaviour is a genuine edge-case bug, most visible when debugging a stopped simulator.
 
-### 4.12 Threading and shutdown
+### 4.14 Threading and shutdown
 
 The worker is a `QObject` moved to a `QThread`:
 
@@ -836,7 +1159,7 @@ This is the standard “worker object” pattern, but with a non-standard lifeti
 
 A clean design would add a `stop()` that sets `running = False`, close the serial port, call `worker_thread.quit()` and `wait()`, and invoke it from `closeEvent`. None of that is present.
 
-### 4.13 Failure modes
+### 4.15 Failure modes
 
 | Symptom | Likely cause | What is actually happening |
 |---|---|---|
@@ -1220,17 +1543,21 @@ Neither parser checks the number of fields against a schema, verifies finite val
 
 ## Appendix F — Reading guide
 
+If you have never used pygame or Qt:
+
+- §3.2 (pygame primer), §3.3 (animation flow), §4.2 (Qt/pyqtgraph primer), §4.3 (telemetry flow).
+
 If you only need to operate the tools:
 
-- §1.3 (both bridges), §2.2 (paths), §3.12 and §4.13 (failure modes), §7 (troubleshooting).
+- §1.3 (both bridges), §2.2 (paths), §3.14 and §4.15 (failure modes), §7 (troubleshooting).
 
 If you need to modify the animation:
 
-- §3.3–§3.5 (geometry and signs), §3.6 (serial thread), §3.8 (camera), §3.11 (resources).
+- §3.5–§3.7 (geometry and signs), §3.8 (serial thread), §3.10 (camera), §3.13 (resources).
 
 If you need to modify the telemetry:
 
-- §4.3 (channels and memory), §4.4 (worker), §4.5 (time base), §4.7 (units), §4.9 (performance), §4.10 (export), §4.12 (threading).
+- §4.5 (channels and memory), §4.6 (worker), §4.7 (time base), §4.9 (units), §4.11 (performance), §4.12 (export), §4.14 (threading).
 
 If you need to port to another model:
 

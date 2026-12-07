@@ -128,7 +128,41 @@ This is the central HIL idea: **the plant stays simulated; the controller become
 
 ---
 
-## 3. One iteration, in execution order
+## 3. Program flow: start to finish
+
+The simulator is one process and one thread. There is no worker thread, no timer thread, and no callback: `main()` initialises the model on the stack, enters an infinite super-loop, and leaves only when the user presses `Q`. The only concurrency is outside the process: socat, the Python visualisers, and, in HIL, the MCU.
+
+### 3.1 Before the loop
+
+Startup is a fixed sequence, all on the stack:
+
+| # | Statement (line) | What it creates |
+|---|---|---|
+| 1 | `main()` entry (209) | `key`, `runloop = false` |
+| 2 | `FurutaParams p = {...}` (213–216) | The plant parameter set: masses, lengths, friction, motor constants |
+| 3 | `FurutaState s = {0}` (218) | The state at $t = 0$: pendulum down, arm at zero, all velocities zero |
+| 4 | `encoder_init(&e_arm)`, `encoder_init(&e_pend)` (220–222) | The two encoder phase/accumulator objects |
+| 5 | `start_t1`, `start_t2`, `cum_t1`, `cum_t2`, `prev_angle` (224–231) | The cumulative-angle baseline in degrees |
+| 6 | `float dt = 0.00005f` (233) | The 20 kHz physics step |
+| 7 | `open(MDCS_PTY_SIM_3D_IN, ...)`, `open(MDCS_PTY_SIM_GRAPH_IN, ...)` (235–236) | Two non-blocking telemetry descriptors |
+| 8 | `hil_serial_open()` (237–241, HIL only) | The USB CDC link; aborts `main` on failure |
+| 9 | `i`, `dir`, `pwm` (242–244) | Loop counters and the initial actuator command |
+| 10 | `bus.n_arm = 0`, `bus.n_pend = 0`, `bus.z_arm = false`, `bus.z_pend = false` (246–249) | An empty encoder bus |
+| 11 | `clock_gettime(CLOCK_MONOTONIC, &next_step)` (251–255) | The absolute-deadline baseline |
+| 12 | `while (1)` (258) | The super-loop |
+
+Notes:
+
+- **There is no model object graph.** The “model” is `FurutaParams p`, `FurutaState s`, and two `Encoder` structs. There is no heap allocation, no registration step, and no factory.
+- **The compensator starts disabled.** `runloop = false` is the first assignment. The plant still integrates, but `pwm` stays 0 until `S`. This is why the pendulum hangs still at startup even though the physics loop is already running.
+- **The initial state is all zeros.** `theta1 = theta2 = 0` means the arm is at its reference and the pendulum hangs down. `cum_t1`, `cum_t2`, and both `prev_angle` values are seeded from that state so the first encoder edges are continuous rather than a jump from an uninitialised accumulator.
+- **The PTY opens are unchecked.** A missing bridge yields `-1`; §9.1's `if (sim_3d_in >= 0 && sim_graph_in >= 0)` then skips telemetry, but the simulation runs. This is different from the visualisers, which retry their open forever.
+- **HIL adds one abort point.** `hil_serial_open()` retries 20 times at 250 ms (about 5 s) and `main` returns 1 if it fails. In SIL, no serial port is opened at startup; the compensator is linked into the same process.
+- **Timing is seeded before the first step.** `clock_gettime(CLOCK_MONOTONIC, &next_step)` sets the first absolute deadline, and `last_comp_time` is set to the same instant, so the first jitter measurement covers the first 20 physics steps.
+
+The first control boundary is reached after 20 physics steps, about 1 ms of simulated time. The first telemetry line is written there; the compensator is called at that boundary only if `runloop` has already been enabled with `S`.
+
+### 3.2 One iteration, in execution order
 
 The super-loop is a single thread. A single pass does the following:
 
@@ -158,6 +192,10 @@ The super-loop is a single thread. A single pass does the following:
 The order matters. The control call happens **after** the twentieth physics step and **before** the sleep to that step's deadline. The encoder bus therefore contains exactly the edges generated during the twenty steps that define the 1 ms control interval, provided the loop is not overloaded.
 
 A subtle but important consequence: the compensator is not scheduled by a timer. It is scheduled by the counter. The 1 kHz rate is a property of the fixed-step simulation, not of the wall clock.
+
+### 3.3 After the loop
+
+`Q` prints `Exiting...` and breaks out of `while (1)`. `main` then returns 0. There is no cleanup: the PTY descriptors are not closed, the encoders are not torn down, and no signal handler runs. The OS closes the descriptors when the process exits. In HIL, the MCU keeps running its own firmware until it is reset or unplugged; the host does not send a stop command.
 
 ---
 
