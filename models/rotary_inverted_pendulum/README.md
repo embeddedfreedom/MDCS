@@ -42,7 +42,7 @@ Telemetry is the 6-value stream `<theta1 theta2 theta1_dot theta2_dot torque com
 
 ## Architecture documentation
 
-Three reverse-engineering documents in `docs/` describe how this model works end to end: `furuta_sim.md` for the C simulator, `furuta_visualiser.md` for the two Python visualisers, and `furuta_hil.md` for the host/MCU path. They are written against Furuta, but they are **largely generic** — the architecture is shared, so the same documents apply to the pendulum, flywheel, and furnace with model-specific details substituted.
+Three architecture documents in `docs/` describe how this model works end to end: `furuta_sim.md` for the C simulator, `furuta_visualiser.md` for the two Python visualisers, and `furuta_hil.md` for the host/MCU path. They are written against Furuta, but they are **largely generic** — the architecture is shared, so the same documents apply to the pendulum, flywheel, and furnace with model-specific details substituted.
 
 | File | Scope | Cross-model coverage |
 |---|---|---|

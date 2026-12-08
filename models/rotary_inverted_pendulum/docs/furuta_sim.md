@@ -1,4 +1,4 @@
-# MDCS Simulator Reverse-Engineering Notes
+# MDCS Simulator Architecture Notes
 
 ## `furuta_sim.c` as the reference implementation — with generic notes for the pendulum, flywheel, and furnace models
 
@@ -1315,7 +1315,7 @@ The pendulum model is the closest relative to Furuta:
 
 If you understand `furuta_sim.c`, `pendulum_sim.c` is mostly a deletion of the arm channel and a change of plant equations.
 
-### 10.7 Checklist for reverse-engineering another simulator
+### 10.7 Checklist for documenting another simulator
 
 When opening a new model, find these six landmarks in order:
 

@@ -1,4 +1,4 @@
-# MDCS Furuta Visualisers — Reverse-Engineering Notes
+# MDCS Furuta Visualisers — Architecture Notes
 
 ## `furuta_animation.py` and `furuta_telemetry.py`, with notes on the shared MDCS visualiser pattern
 
