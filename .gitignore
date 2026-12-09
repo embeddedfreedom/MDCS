@@ -1,0 +1,23 @@
+
+# Build outputs (SIL + HIL)
+build/
+**/build/
+**/MDCS_HIL.out
+**/MDCS_HIL.bin
+**/output.map
+
+# Python caches
+__pycache__/
+*.pyc
+*.pyo
+
+# Editor / IDE
+.vscode/
+.idea/
+
+# Backup / scratch files
+*.bak
+*.bak2
+
+# OpenCode session state (local only)
+.opencode/
