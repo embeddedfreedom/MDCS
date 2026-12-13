@@ -147,7 +147,7 @@ B_aug = np.block([
     [np.zeros((1, 1))],
 ])
 
-# Current weights in compensator_position_calculator.py
+# Current checked-in position weights
 Q_pos = np.diag([100.0, 2.5, 50.0])
 R_pos = np.array([[1.0]])
 
@@ -232,7 +232,7 @@ for name, Qc, Rc in candidates:
     print(f"{name:<24}{Kc[0]:>10.4f}{Kc[1]:>10.4f}{Kc[2]:>10.4f}"
           f"  {fmt_pole(pc[0]):>18}{fmt_pole(pc[1]):>18}{fmt_pole(pc[2]):>18}")
 
-# Verify the existing calculator convention (bottom row -1, K_INT = -K[2])
+# Verify the regulator convention (bottom row -1, K_INT = -K[2])
 A_aug_alt = np.array([
     [0.0,  1.0,   0.0],
     [0.0, -alpha, 0.0],
@@ -241,7 +241,7 @@ A_aug_alt = np.array([
 B_aug_alt = np.array([[0.0], [beta], [0.0]])
 P_alt, K_alt = lqi_design(A_aug_alt, B_aug_alt, Q_pos, R_pos)
 K_alt = K_alt[0]
-print("\nExisting calculator convention (q_dot = -theta, K_INT = -K[2]):")
+print("\nRegulator convention (q_dot = -theta, K_INT = -K[2]):")
 print(f"  K_raw = [{K_alt[0]:.9f}, {K_alt[1]:.9f}, {K_alt[2]:.9f}]")
 print(f"  mapped = [{K_alt[0]:.9f}, {K_alt[1]:.9f}, {-K_alt[2]:.9f}]")
 print("  (same physical gains as the furnace convention above)")

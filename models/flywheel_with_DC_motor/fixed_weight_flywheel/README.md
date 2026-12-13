@@ -112,7 +112,6 @@ The compilation paths are mapped according to the following relative organizatio
 │   └── LQI_DERIVATION.md        <-- Mathematical derivation and tuning guide
 ├── README.md
 ├── compensator
-│   ├── calculator.py            <-- Obsolete legacy PD calculator (no integral)
 │   ├── hil_control
 │   │   ├── compensator_hil.c    <-- Host-side HIL link (12-byte frames)
 │   │   ├── compensator_hil.h
@@ -120,13 +119,11 @@ The compilation paths are mapped according to the following relative organizatio
 │   ├── position_control
 │   │   ├── compensator.c        <-- SIL position law (make position)
 │   │   ├── compensator.h
-│   │   ├── compensator_STM32F411.c  <-- MCU position law (make -f Makefile_HIL position)
-│   │   └── compensator_position_calculator.py
+│   │   └── compensator_STM32F411.c  <-- MCU position law (make -f Makefile_HIL position)
 │   └── speed_control
 │       ├── compensator.c        <-- SIL speed law (make speed)
 │       ├── compensator.h
-│       ├── compensator_STM32F411.c  <-- MCU speed law (make -f Makefile_HIL speed)
-│       └── compensator_speed_calculator.py
+│       └── compensator_STM32F411.c  <-- MCU speed law (make -f Makefile_HIL speed)
 └── simulator
     ├── flywheel_sim.c           <-- Core simulation engine
     └── flywheel_types.h
@@ -141,9 +138,6 @@ Gain calculations use SciPy with the physical parameters from `flywheel_sim.c`:
 | Script | Purpose |
 |---|---|
 | `docs/flywheel_lqi_design.py` | Full design: position LQI, speed LQI, feedforward, encoder/velocity-filter analysis, C-ready `#define`s |
-| `compensator/position_control/compensator_position_calculator.py` | Position-only quick calculator; matches the checked-in `K_POS/K_VEL/K_INT` |
-| `compensator/speed_control/compensator_speed_calculator.py` | Textbook speed LQI reference; its output is **not** the checked-in speed PI (`K2_SPEED=-1.0`, `KI_SPEED=-0.05`) |
-| `compensator/calculator.py` | Obsolete 2-state PD calculator; no integral state, not referenced by the build |
 
 Run the main generator from this directory:
 
