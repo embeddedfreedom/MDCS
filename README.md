@@ -101,11 +101,11 @@ The SIL project is built for **Linux Desktop** environments and utilizes a **
 
 > **Split-rate design note:** The physics loop runs at 20 kHz while the compensator runs at 1 kHz (every 20 physics steps). Because the compensator rate (1 ms) is much faster than all plant time constants (e.g., τ ≈ 1055 s for the furnace), the plant can be treated as continuous between compensator updates for every model. This allows gain design using **continuous algebraic Riccati equation (CARE)** rather than requiring discrete algebraic Riccati equation (DARE) discretization — the continuous-time gains apply directly at the 1 kHz cadence.
 
-![Diagram](general_architecture.png)
+![Diagram](docs/general_architecture.png)
 
 _**SIL Architecture**: Software-in-the-Loop environment. The compensator and plant model run together on the host PC; no physical MCU is involved._
 
-![Diagram](general_architecture_hil.png)
+![Diagram](docs/general_architecture_hil.png)
 
 _**HIL Architecture**: Hardware-in-the-Loop architecture. The host simulator connects to a physical STM32F411E-DISCO over USB CDC at 921600 baud; the MCU runs the compensator law and the host runs the plant._
 
